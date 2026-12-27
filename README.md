@@ -83,23 +83,123 @@ All containers join the `ollama-net` podman network, which provides container-na
 
 Qdrant provides persistent vector storage for hermes-agent. Embeddings and metadata survive across hermes sessions, container restarts, and podman machine reboots — all data is bind-mounted to `~/.qdrant/` on the host. The hermes-agent container receives the connection URL via `QDRANT_URL=http://qdrant:6333` and has `qdrant-client` (Python SDK) pre-installed.
 
+## Prerequisites
+
+| Requirement | Notes |
+|-------------|-------|
+| macOS on Apple Silicon (M1–M5) | Intel Macs lack the `libkrun` Vulkan passthrough path |
+| [Homebrew](https://brew.sh) | Used to install `krunkit` (setup.sh does this automatically) |
+| [Podman](https://podman.io) | `brew install podman` — the script manages the podman machine for you |
+| ~40 GB free RAM | Configurable via `MACHINE_MEMORY` in setup.sh (default 40960 MB) |
+| ~100 GB free disk | Container images (~10 GB) + model weights (varies) |
+| ~20 min for first run | Compiles Ollama + colibri + shaderc from source inside the container build |
+
+### Install Podman (if not already installed)
+
+```bash
+brew install podman
+```
+
+You do **not** need to run `podman machine init` yourself — `setup.sh` handles machine creation, configuration, GPU passthrough, and DNS setup.
+
 ## Quick start
 
 ```bash
-# Minimal: just Ollama with GPU
+# 1. Clone the repo
+git clone https://github.com/<your-username>/podman_vulkan.git
+cd podman_vulkan
+
+# 2. Minimal: just Ollama with GPU
 ./setup.sh
 
-# Agent stack: Ollama + Hermes 3 model + hermes-agent TUI + Qdrant
+# 3. Verify GPU is working
+podman logs ollama-sandbox 2>&1 | grep 'inference compute'
+# Expected: description="Virtio-GPU Venus (Apple M<N> ...)" total="<X> GiB"
+
+# 4. Run a model
+curl http://localhost:11435/api/generate -d '{"model":"llama3.2","prompt":"Hello","stream":false}'
+```
+
+### Common setups
+
+```bash
+# Agent stack: Ollama + qwen3 model + hermes-agent TUI + Qdrant vector memory
 ./setup.sh --hermes-agent
 
-# Large MoE models via colibri
+# Large MoE models via colibri (100B–700B+ parameters)
 ./setup.sh --colibri
 
 # Browser chat UI
 ./setup.sh --webui
 
+# Text-to-speech
+./setup.sh --kokoro
+
 # Everything
 ./setup.sh --all
+```
+
+### Running the agent after setup
+
+```bash
+# Start the hermes-agent TUI (requires setup.sh --hermes-agent first)
+./hermes.sh
+
+# Run colibri commands (requires setup.sh --colibri first)
+./colibri.sh chat --model /root/.colibri/<model>
+
+# Use Claude Code with local Ollama
+./claude_qwen.sh
+
+# Open WebUI in browser (requires setup.sh --webui first)
+open http://localhost:3000
+```
+
+### Pulling models into Ollama
+
+```bash
+# Pull a model (runs inside the container)
+podman exec ollama-sandbox ollama pull llama3.2
+podman exec ollama-sandbox ollama pull qwen3
+podman exec ollama-sandbox ollama pull mistral
+
+# List available models
+podman exec ollama-sandbox ollama list
+
+# Interactive chat
+podman exec -it ollama-sandbox ollama run qwen3
+```
+
+### Stopping and restarting
+
+```bash
+# Stop all containers (they restart on next podman machine start)
+podman stop ollama-sandbox qdrant open-webui kokoro
+
+# Stop the entire podman machine (stops all containers)
+podman machine stop
+
+# Restart everything (containers auto-start due to --restart unless-stopped)
+podman machine start
+
+# Or re-run setup.sh — it detects existing containers and skips what's already correct
+./setup.sh --all
+```
+
+### Removing everything
+
+```bash
+# Remove individual containers
+podman rm -f ollama-sandbox qdrant hermes-agent open-webui kokoro
+
+# Remove built images
+podman image rm ollama-vulkan-krunkit:v0.40.3 hermes-agent:latest
+
+# Nuclear: remove the entire podman machine (deletes all containers, images, volumes)
+podman machine stop && podman machine rm -f podman-machine-default
+
+# Model data is on the host — remove manually if desired:
+# rm -rf ~/.ollama ~/.colibri ~/.hermes ~/.qdrant ~/.open-webui
 ```
 
 ### setup.sh flags
@@ -108,9 +208,10 @@ Qdrant provides persistent vector storage for hermes-agent. Embeddings and metad
 |------|-------------|
 | *(none)* | Builds ollama-vulkan image, starts ollama-sandbox with GPU |
 | `--webui` | Also starts Open WebUI (browser chat at :3000) |
-| `--hermes` | Pulls the Hermes 3 model into Ollama |
+| `--hermes` | Pulls the qwen3 model into Ollama |
 | `--hermes-agent` | Builds hermes-agent image, implies `--hermes` and `--qdrant` |
 | `--colibri` | Verifies colibri GPU detection, prints usage instructions |
+| `--colibri-model PATH` | Like `--colibri`, plus sets the container path to a specific model directory |
 | `--qdrant` | Starts Qdrant vector database container |
 | `--kokoro` | Starts Kokoro text-to-speech (CPU, OpenAI-compatible API) |
 | `--all` | Enables all of the above |
@@ -123,10 +224,11 @@ Qdrant provides persistent vector storage for hermes-agent. Embeddings and metad
 4. **Network** — creates `ollama-net` podman network if it doesn't exist
 5. **ollama-sandbox** — starts the container with `--device /dev/dri`, bind mounts, and environment config. Checks existing container config and only recreates if it differs
 6. **Open WebUI** (`--webui`) — pulls and starts `open-webui` connected to ollama-sandbox
-7. **Hermes 3 model** (`--hermes`) — runs `ollama pull hermes3` inside the container
-8. **hermes-agent image** (`--hermes-agent`) — builds from `Dockerfile.hermes` (Python 3.11-slim + hermes-agent + qdrant-client + ddgs)
+7. **qwen3 model** (`--hermes`) — runs `ollama pull qwen3` inside the container
+8. **hermes-agent image** (`--hermes-agent`) — builds from `Dockerfile.hermes` (Python 3.12-slim + hermes-agent + qdrant-client + ddgs)
 9. **Qdrant** (`--qdrant`) — pulls and starts `qdrant/qdrant:latest` with persistent storage
 10. **colibri** (`--colibri`) — verifies Vulkan GPU detection, prints model download/usage instructions
+11. **Kokoro TTS** (`--kokoro`) — pulls and starts `kokoro-fastapi-cpu` container for text-to-speech (CPU, localhost-only port 8880)
 
 ## Endpoints
 
@@ -153,7 +255,7 @@ Hermes reads the Ollama model list live, so newly pulled models show up on their
 `hermes.sh` does the following:
 1. Checks that `ollama-sandbox` is running (required)
 2. Warns if `qdrant` is not running (vector memory unavailable)
-3. Generates `~/.hermes/config.yaml` on first run (points at `http://ollama-sandbox:11434/v1`, model `hermes3`)
+3. Generates `~/.hermes/config.yaml` on first run (points at `http://ollama-sandbox:11434/v1`, model `qwen3`)
 4. Launches the hermes-agent container on `ollama-net` with bind mounts for git_code and hermes config
 5. Passes `QDRANT_URL=http://qdrant:6333` as an environment variable
 
@@ -179,14 +281,62 @@ Models are stored in `~/.colibri` on the host (mounted at `/root/.colibri` in th
 
 ## Text-to-speech (Kokoro)
 
+Kokoro is an OpenAI-compatible text-to-speech API running on CPU. The container is bound to `127.0.0.1` only (not reachable from other machines). Other containers on `ollama-net` reach it at `http://kokoro:8880/v1`.
+
+### Setup
+
 ```bash
 ./setup.sh --kokoro
-curl http://localhost:8880/v1/audio/speech -H 'Content-Type: application/json' \
-  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"mp3"}' -o hello.mp3
+```
+
+First run pulls the `ghcr.io/remsky/kokoro-fastapi-cpu:latest` image (~1 GB). The container starts with `--restart unless-stopped` and survives machine reboots.
+
+### Quick test
+
+```bash
+curl -fsS http://localhost:8880/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello there","voice":"af_heart","response_format":"mp3"}' \
+  -o hello.mp3
 afplay hello.mp3
 ```
 
-For Open WebUI, go to Admin Settings → Audio → Text-to-Speech, choose OpenAI and use URL `http://kokoro:8880/v1`, any API key, model `kokoro`, voice `af_heart`.
+### Generating speech from a text file
+
+```bash
+jq -n --rawfile t affirmations.txt \
+  '{model:"kokoro",input:$t,voice:"af_heart",response_format:"mp3"}' |
+  curl -fsS http://localhost:8880/v1/audio/speech \
+    -H 'Content-Type: application/json' \
+    -d @- -o affirmations.mp3
+afplay affirmations.mp3
+```
+
+### API reference
+
+The API follows the OpenAI `/v1/audio/speech` format:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `model` | string | Always `"kokoro"` |
+| `input` | string | Text to synthesise |
+| `voice` | string | Voice ID (e.g. `af_heart`, `af_bella`, `am_adam`, `bf_emma`, `bm_lewis`) |
+| `response_format` | string | `mp3`, `wav`, `opus`, `flac`, `aac`, or `pcm` |
+
+### Open WebUI integration
+
+Go to **Admin Settings → Audio → Text-to-Speech**, choose **OpenAI** and configure:
+
+| Setting | Value |
+|---------|-------|
+| API URL | `http://kokoro:8880/v1` |
+| API Key | any value (not checked) |
+| Model | `kokoro` |
+| Voice | `af_heart` |
+
+### Hermes agent integration
+
+From inside a hermes-agent session, Kokoro is reachable at `http://kokoro:8880/v1` (both containers are on `ollama-net`).
 
 ## Using Claude Code with Ollama models
 
@@ -272,7 +422,8 @@ colibri's expert offloading adds disk I/O latency per token but enables models t
 |------|---------|
 | `setup.sh` | Main orchestrator — builds images, creates/manages all containers |
 | `Dockerfile` | Multi-stage build for ollama-vulkan-krunkit image (Ollama + colibri + Vulkan) |
-| `Dockerfile.hermes` | Lightweight image for hermes-agent (Python + hermes-agent + qdrant-client + ddgs) |
+| `Dockerfile.hermes` | Lightweight image for hermes-agent (Python 3.12 + hermes-agent + qdrant-client + ddgs) |
+| `entrypoint.sh` | Container entrypoint — starts ollama serve and optionally colibri serve |
 | `hermes.sh` | Convenience wrapper to launch hermes-agent container |
 | `colibri.sh` | Convenience wrapper to run colibri commands in ollama-sandbox |
 | `claude_qwen.sh` | Launches Claude Code using local Ollama API with Qwen model |
@@ -342,11 +493,17 @@ podman machine ssh podman-machine-default "echo 'nameserver 1.1.1.1' | sudo tee 
 **Qdrant data location:**
 All vector data is at `~/.qdrant/storage/` on the host. Deleting this directory destroys all collections. The container itself is stateless.
 
-## Requirements
+**Kokoro not responding:**
+```bash
+# Check container is running
+podman ps | grep kokoro
 
-- macOS on Apple Silicon (M1+)
-- Podman with libkrun provider (not applehv)
-- Homebrew (for krunkit installation)
-- ~20 min for first image build (compiles Ollama + colibri + shaderc from source)
-- ~40 GB RAM recommended (configurable in setup.sh)
-- ~100 GB disk for container images + models
+# View logs
+podman logs kokoro
+
+# Kokoro takes ~30s to load voices on first start. Wait and retry.
+curl -fsS http://localhost:8880/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"test","voice":"af_heart","response_format":"mp3"}' \
+  -o /dev/null && echo "OK" || echo "Not ready"
+```

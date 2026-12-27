@@ -71,7 +71,7 @@ while [[ $# -gt 0 ]]; do
     --hermes)       ENABLE_HERMES=true; shift ;;
     --hermes-agent) ENABLE_HERMES_AGENT=true; ENABLE_HERMES=true; ENABLE_QDRANT=true; shift ;;
     --colibri)      ENABLE_COLIBRI=true; shift ;;
-    --colibri-model) ENABLE_COLIBRI=true; COLIBRI_MODEL="$2"; shift 2 ;;
+    --colibri-model) ENABLE_COLIBRI=true; [[ $# -ge 2 ]] || die "--colibri-model requires an argument"; COLIBRI_MODEL="$2"; shift 2 ;;
     --qdrant)       ENABLE_QDRANT=true; shift ;;
     --kokoro)       ENABLE_KOKORO=true; shift ;;
     --all)          ENABLE_WEBUI=true; ENABLE_HERMES=true; ENABLE_HERMES_AGENT=true; ENABLE_COLIBRI=true; ENABLE_QDRANT=true; ENABLE_KOKORO=true; shift ;;
@@ -125,6 +125,20 @@ qdrant_exists()    { podman ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "
 qdrant_running()   { podman ps    --format '{{.Names}}' 2>/dev/null | grep -qx "$QDRANT_CONTAINER_NAME"; }
 
 kokoro_exists()    { podman ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$KOKORO_CONTAINER_NAME"; }
+
+qdrant_matches_config() {
+  python3 - <<EOF 2>/dev/null
+import subprocess, json, sys
+r = subprocess.run(['podman','inspect','$QDRANT_CONTAINER_NAME'], capture_output=True, text=True)
+if r.returncode != 0: sys.exit(1)
+d = json.loads(r.stdout)[0]
+bindings = d.get('HostConfig',{}).get('PortBindings',{})
+rest_ok = any(b.get('HostPort') == '$QDRANT_HOST_PORT' for b in bindings.get('6333/tcp',[]))
+grpc_ok = any(b.get('HostPort') == '$QDRANT_GRPC_PORT' for b in bindings.get('6334/tcp',[]))
+img_ok  = d.get('Config',{}).get('Image','') == '$QDRANT_IMAGE'
+sys.exit(0 if (rest_ok and grpc_ok and img_ok) else 1)
+EOF
+}
 
 image_matches_version() {
   local label colibri_label
@@ -445,7 +459,7 @@ else
   log "Open WebUI skipped (pass --webui to enable)."
 fi
 
-# ── 6. Pull Hermes 3 model (optional: --hermes) ─────────────────────────────
+# ── 6. Pull qwen3 model (optional: --hermes) ────────────────────────────────
 if $ENABLE_HERMES; then
   log "Pulling qwen3 model (this may take a while on first run)..."
   podman exec "$CONTAINER_NAME" ollama pull qwen3
@@ -476,11 +490,17 @@ fi
 # ── 8. Qdrant vector database (optional: --qdrant, implied by --hermes-agent)
 if $ENABLE_QDRANT; then
   if qdrant_exists; then
-    if qdrant_running; then
-      log "Container '$QDRANT_CONTAINER_NAME' is already running."
+    if qdrant_matches_config; then
+      if qdrant_running; then
+        log "Container '$QDRANT_CONTAINER_NAME' is already running."
+      else
+        log "Container '$QDRANT_CONTAINER_NAME' is stopped — starting it..."
+        podman start "$QDRANT_CONTAINER_NAME"
+      fi
     else
-      log "Container '$QDRANT_CONTAINER_NAME' is stopped — starting it..."
-      podman start "$QDRANT_CONTAINER_NAME"
+      warn "Container '$QDRANT_CONTAINER_NAME' config differs — removing and recreating..."
+      podman rm -f "$QDRANT_CONTAINER_NAME"
+      run_qdrant
     fi
   else
     run_qdrant

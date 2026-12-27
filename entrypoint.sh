@@ -1,9 +1,10 @@
-#!/bin/sh
+#!/bin/bash
 # Start ollama serve, and optionally colibri serve alongside it.
 # COLIBRI_MODEL and COLIBRI_PORT are set by setup.sh when --colibri is used.
 
 ollama serve &
 OLLAMA_PID=$!
+COLI_PID=""
 
 if [ -n "$COLIBRI_MODEL" ] && [ -d "$COLIBRI_MODEL" ]; then
   echo "[entrypoint] Starting colibri on :${COLIBRI_PORT:-8080} with $COLIBRI_MODEL"
@@ -19,4 +20,8 @@ elif [ -n "$COLIBRI_MODEL" ]; then
   echo "[entrypoint] COLIBRI_MODEL=$COLIBRI_MODEL not found — skipping colibri serve"
 fi
 
-wait $OLLAMA_PID
+# Exit if either process dies
+wait -n $OLLAMA_PID $COLI_PID 2>/dev/null
+echo "[entrypoint] A child process exited ($?) — shutting down"
+kill $OLLAMA_PID $COLI_PID 2>/dev/null
+wait

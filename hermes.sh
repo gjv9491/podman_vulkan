@@ -79,7 +79,7 @@ YAML
     cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
   nvidia:
     api: https://integrate.api.nvidia.com/v1
-    api_key: ${NVIDIA_API_KEY}
+    api_key: "${NVIDIA_API_KEY}"
     default_model: deepseek-ai/deepseek-v4.1-flash
     name: NVIDIA NIM
     models:
@@ -95,8 +95,8 @@ YAML
 elif ! grep -q "$CONTAINER_URL" "$HERMES_DATA_DIR/config.yaml"; then
   echo "[INFO]  Patching config URLs for container network..."
   sed -i.bak \
-    -e "s|http://127\.0\.0\.1:[0-9]*/v1|${CONTAINER_URL}|g" \
-    -e "s|http://localhost:[0-9]*/v1|${CONTAINER_URL}|g" \
+    -e "s|http://127\.0\.0\.1:[0-9][0-9]*/v1|${CONTAINER_URL}|g" \
+    -e "s|http://localhost:[0-9][0-9]*/v1|${CONTAINER_URL}|g" \
     "$HERMES_DATA_DIR/config.yaml"
   rm -f "$HERMES_DATA_DIR/config.yaml.bak"
 fi
