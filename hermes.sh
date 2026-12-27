@@ -16,7 +16,7 @@ OLLAMA_PORT="11434"
 GIT_DIR="$HOME/Documents/git_code"
 HERMES_DATA_DIR="$HOME/.hermes"
 HERMES_MODEL_OVERRIDE="${HERMES_MODEL:-}"
-HERMES_MODEL="${HERMES_MODEL:-hermes3}"
+HERMES_MODEL="${HERMES_MODEL:-qwen3}"
 
 if ! podman ps --format '{{.Names}}' 2>/dev/null | grep -qx "$OLLAMA_CONTAINER"; then
   echo "Container '$OLLAMA_CONTAINER' is not running. Run ./setup.sh first." >&2
@@ -41,10 +41,13 @@ fi
 if [[ ! -f "$HERMES_DATA_DIR/config.yaml" ]]; then
   echo "[INFO]  Writing Hermes config → $HERMES_DATA_DIR/config.yaml"
   cat > "$HERMES_DATA_DIR/config.yaml" <<YAML
-provider: custom
-base_url: "${CONTAINER_URL}"
-model: ${HERMES_MODEL}
 api_key: "ollama"
+model:
+  default: ${HERMES_MODEL}
+  provider: custom
+  base_url: "${CONTAINER_URL}"
+  context_length: 131072
+  ollama_num_ctx: 65536
 YAML
   # Build providers block — always includes ollama, conditionally colibri + nvidia
   HAS_COLIBRI=false
@@ -60,6 +63,7 @@ providers:
     api: ${CONTAINER_URL}
     api_key: "ollama"
     default_model: ${HERMES_MODEL}
+    context_length: 131072
     name: Ollama
 YAML
   if $HAS_COLIBRI; then

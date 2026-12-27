@@ -105,8 +105,8 @@ if $ENABLE_COLIBRI && [[ -z "$COLIBRI_MODEL" ]]; then
 fi
 
 # Hermes Agent needs ≥64K context
-if $ENABLE_HERMES_AGENT && (( OLLAMA_CONTEXT_LENGTH < 32768 )); then
-  OLLAMA_CONTEXT_LENGTH=32768
+if $ENABLE_HERMES_AGENT && (( OLLAMA_CONTEXT_LENGTH < 65536 )); then
+  OLLAMA_CONTEXT_LENGTH=65536
   log "Bumped OLLAMA_CONTEXT_LENGTH to $OLLAMA_CONTEXT_LENGTH for Hermes Agent."
 fi
 
@@ -447,11 +447,11 @@ fi
 
 # ── 6. Pull Hermes 3 model (optional: --hermes) ─────────────────────────────
 if $ENABLE_HERMES; then
-  log "Pulling Hermes 3 model (this may take a while on first run)..."
-  podman exec "$CONTAINER_NAME" ollama pull hermes3
-  log "Hermes 3 model ready."
+  log "Pulling qwen3 model (this may take a while on first run)..."
+  podman exec "$CONTAINER_NAME" ollama pull qwen3
+  log "qwen3 model ready."
 else
-  log "Hermes 3 pull skipped (pass --hermes to enable)."
+  log "qwen3 pull skipped (pass --hermes to enable)."
 fi
 
 # ── 7. Hermes Agent image (optional: --hermes-agent) ────────────────────────
@@ -522,7 +522,7 @@ log "─────────────────────────
 log "Done."
 log "  Ollama API  : http://localhost:${HOST_PORT}"
 $ENABLE_WEBUI      && log "  Open WebUI  : http://localhost:${WEBUI_HOST_PORT}"
-$ENABLE_HERMES     && log "  Hermes 3    : ollama run hermes3 (via localhost:${HOST_PORT})"
+$ENABLE_HERMES     && log "  qwen3       : ollama run qwen3 (via localhost:${HOST_PORT})"
 $ENABLE_HERMES_AGENT && log "  Hermes TUI  : ./hermes.sh"
 $ENABLE_COLIBRI    && log "  colibri     : podman exec -it $CONTAINER_NAME coli chat --model /root/.colibri/<model>"
 $ENABLE_QDRANT     && log "  Qdrant API  : http://localhost:${QDRANT_HOST_PORT} (gRPC :${QDRANT_GRPC_PORT})"
