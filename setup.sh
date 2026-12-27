@@ -25,6 +25,10 @@ QDRANT_HOST_PORT="6333"
 QDRANT_GRPC_PORT="6334"
 QDRANT_DATA_DIR="$HOME/.qdrant"
 
+KOKORO_CONTAINER_NAME="kokoro"
+KOKORO_IMAGE="ghcr.io/remsky/kokoro-fastapi-cpu:latest"
+KOKORO_PORT="8880"
+
 OLLAMA_CONTEXT_LENGTH=8192
 OLLAMA_VERSION="v0.40.3"
 GO_VERSION="1.23.4"
@@ -32,7 +36,7 @@ CMAKE_VERSION="3.31.2"
 CUSTOM_IMAGE_NAME="ollama-vulkan-krunkit"
 CUSTOM_IMAGE="${CUSTOM_IMAGE_NAME}:${OLLAMA_VERSION}"
 
-HERMES_AGENT_VERSION="0.19.0"
+HERMES_AGENT_VERSION="v1.0.8"
 HERMES_IMAGE_NAME="hermes-agent"
 HERMES_IMAGE="${HERMES_IMAGE_NAME}:latest"
 
@@ -59,6 +63,7 @@ ENABLE_HERMES=false
 ENABLE_HERMES_AGENT=false
 ENABLE_COLIBRI=false
 ENABLE_QDRANT=false
+ENABLE_KOKORO=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -68,9 +73,10 @@ while [[ $# -gt 0 ]]; do
     --colibri)      ENABLE_COLIBRI=true; shift ;;
     --colibri-model) ENABLE_COLIBRI=true; COLIBRI_MODEL="$2"; shift 2 ;;
     --qdrant)       ENABLE_QDRANT=true; shift ;;
-    --all)          ENABLE_WEBUI=true; ENABLE_HERMES=true; ENABLE_HERMES_AGENT=true; ENABLE_COLIBRI=true; ENABLE_QDRANT=true; shift ;;
+    --kokoro)       ENABLE_KOKORO=true; shift ;;
+    --all)          ENABLE_WEBUI=true; ENABLE_HERMES=true; ENABLE_HERMES_AGENT=true; ENABLE_COLIBRI=true; ENABLE_QDRANT=true; ENABLE_KOKORO=true; shift ;;
     -h|--help)
-      echo "Usage: ./setup.sh [--webui] [--hermes] [--hermes-agent] [--colibri] [--colibri-model PATH] [--qdrant] [--all]"
+      echo "Usage: ./setup.sh [--webui] [--hermes] [--hermes-agent] [--colibri] [--colibri-model PATH] [--qdrant] [--kokoro] [--all]"
       echo "Builds and starts GPU-accelerated Ollama in a podman container."
       echo ""
       echo "Options:"
@@ -80,6 +86,7 @@ while [[ $# -gt 0 ]]; do
       echo "  --colibri            Also start colibri (large MoE models via expert offloading)"
       echo "  --colibri-model PATH Container path to colibri model dir (auto-detected if omitted)"
       echo "  --qdrant             Also start Qdrant vector database"
+      echo "  --kokoro             Also start Kokoro text-to-speech (CPU)"
       echo "  --all                Enable all optional services"
       exit 0 ;;
     *) die "Unknown option: $1 (try --help)" ;;
@@ -98,8 +105,8 @@ if $ENABLE_COLIBRI && [[ -z "$COLIBRI_MODEL" ]]; then
 fi
 
 # Hermes Agent needs ≥64K context
-if $ENABLE_HERMES_AGENT && (( OLLAMA_CONTEXT_LENGTH < 65536 )); then
-  OLLAMA_CONTEXT_LENGTH=65536
+if $ENABLE_HERMES_AGENT && (( OLLAMA_CONTEXT_LENGTH < 32768 )); then
+  OLLAMA_CONTEXT_LENGTH=32768
   log "Bumped OLLAMA_CONTEXT_LENGTH to $OLLAMA_CONTEXT_LENGTH for Hermes Agent."
 fi
 
@@ -107,6 +114,7 @@ machine_exists()   { podman machine inspect "$MACHINE_NAME" &>/dev/null; }
 machine_running()  { podman machine inspect "$MACHINE_NAME" --format '{{.State}}' 2>/dev/null | grep -qi "running"; }
 container_exists() { podman ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"; }
 container_running(){ podman ps    --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"; }
+container_env()    { podman inspect "$CONTAINER_NAME" --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n "s/^$1=//p"; }
 image_exists()     { podman image inspect "$CUSTOM_IMAGE" &>/dev/null; }
 hermes_image_exists() { podman image inspect "$HERMES_IMAGE" &>/dev/null; }
 
@@ -115,6 +123,8 @@ webui_running()    { podman ps    --format '{{.Names}}' 2>/dev/null | grep -qx "
 
 qdrant_exists()    { podman ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$QDRANT_CONTAINER_NAME"; }
 qdrant_running()   { podman ps    --format '{{.Names}}' 2>/dev/null | grep -qx "$QDRANT_CONTAINER_NAME"; }
+
+kokoro_exists()    { podman ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$KOKORO_CONTAINER_NAME"; }
 
 image_matches_version() {
   local label colibri_label
@@ -265,6 +275,16 @@ run_qdrant() {
     "$QDRANT_IMAGE"
 }
 
+run_kokoro() {
+  log "Creating container '$KOKORO_CONTAINER_NAME'..."
+  podman run -d \
+    --name "$KOKORO_CONTAINER_NAME" \
+    --network "$NETWORK_NAME" \
+    --restart unless-stopped \
+    -p "127.0.0.1:${KOKORO_PORT}:8880" \
+    "$KOKORO_IMAGE"
+}
+
 # ── 0. Host prerequisites (krunkit) ───────────────────────────────────────────
 if ! command -v krunkit &>/dev/null; then
   log "krunkit not found — installing via Homebrew..."
@@ -281,12 +301,26 @@ if machine_exists; then
   if machine_matches_config; then
     log "Machine '$MACHINE_NAME' matches desired config (cpus=$MACHINE_CPUS, mem=${MACHINE_MEMORY}MB, disk=${MACHINE_DISK}GB) — keeping it."
   else
-    warn "Machine '$MACHINE_NAME' config differs — removing and recreating..."
+    warn "Machine '$MACHINE_NAME' config differs — stopping it to resize in place..."
     if machine_running; then
-      log "Stopping machine '$MACHINE_NAME'..."
       podman machine stop "$MACHINE_NAME"
     fi
-    podman machine rm -f "$MACHINE_NAME"
+    podman machine set --cpus "$MACHINE_CPUS" --memory "$MACHINE_MEMORY" "$MACHINE_NAME" || true
+    # Separate call: podman rejects a disk size that isn't larger than the current one.
+    podman machine set --disk-size "$MACHINE_DISK" "$MACHINE_NAME" 2>/dev/null || true
+    if machine_matches_config; then
+      log "Machine '$MACHINE_NAME' resized — containers, images and volumes kept."
+    else
+      warn "Can't reach the desired config in place (wrong provider, or disk would shrink)."
+      warn "Recreating '$MACHINE_NAME' DELETES ALL its containers, images and volumes, including unrelated ones."
+      reply=""
+      read -r -p "Delete and recreate it? [y/N] " reply || true
+      if [[ "$reply" == [yY] ]]; then
+        podman machine rm -f "$MACHINE_NAME"
+      else
+        warn "Keeping the existing machine."
+      fi
+    fi
   fi
 else
   log "Machine '$MACHINE_NAME' does not exist — will create."
@@ -332,6 +366,22 @@ fi
 log "GPU passthrough verified."
 
 mkdir -p "$OLLAMA_DIR"
+
+# Keep settings from earlier --hermes-agent / --colibri runs when those flags are
+# omitted now. Must run before step 2, which may remove the container.
+if container_exists; then
+  if ! $ENABLE_HERMES_AGENT; then
+    prev_ctx=$(container_env OLLAMA_CONTEXT_LENGTH)
+    if [[ "$prev_ctx" =~ ^[0-9]+$ ]] && (( prev_ctx > OLLAMA_CONTEXT_LENGTH )); then
+      OLLAMA_CONTEXT_LENGTH=$prev_ctx
+      log "Keeping OLLAMA_CONTEXT_LENGTH=$prev_ctx from the existing container."
+    fi
+  fi
+  if ! $ENABLE_COLIBRI; then
+    COLIBRI_MODEL=$(container_env COLIBRI_MODEL)
+    [[ -z "$COLIBRI_MODEL" ]] || log "Keeping COLIBRI_MODEL=$COLIBRI_MODEL from the existing container."
+  fi
+fi
 
 # ── 2. Custom image (requires running machine) ───────────────────────────────
 if image_exists; then
@@ -454,6 +504,19 @@ else
   log "colibri skipped (pass --colibri to enable setup; binaries are always in the container)."
 fi
 
+# ── 10. Kokoro text-to-speech (optional: --kokoro) ──────────────────────────
+if $ENABLE_KOKORO; then
+  if kokoro_exists; then
+    # Containers created by hand may lack the restart policy.
+    podman update --restart unless-stopped "$KOKORO_CONTAINER_NAME" >/dev/null
+    podman start "$KOKORO_CONTAINER_NAME" >/dev/null  # no-op if already running
+    log "Container '$KOKORO_CONTAINER_NAME' is running."
+  else
+    run_kokoro
+  fi
+else
+  log "Kokoro skipped (pass --kokoro to enable)."
+fi
 
 log "────────────────────────────────────────────"
 log "Done."
@@ -464,6 +527,7 @@ $ENABLE_HERMES_AGENT && log "  Hermes TUI  : ./hermes.sh"
 $ENABLE_COLIBRI    && log "  colibri     : podman exec -it $CONTAINER_NAME coli chat --model /root/.colibri/<model>"
 $ENABLE_QDRANT     && log "  Qdrant API  : http://localhost:${QDRANT_HOST_PORT} (gRPC :${QDRANT_GRPC_PORT})"
 $ENABLE_QDRANT     && log "  Qdrant (net): http://${QDRANT_CONTAINER_NAME}:6333 (from containers)"
+$ENABLE_KOKORO     && log "  Kokoro TTS  : http://localhost:${KOKORO_PORT}/v1 (from containers: http://${KOKORO_CONTAINER_NAME}:8880/v1)"
 log "  GPU         : Venus/Vulkan → Metal (--device /dev/dri)"
 log "  Attach      : podman exec -it $CONTAINER_NAME sh"
 log "  Verify GPU  : podman logs $CONTAINER_NAME 2>&1 | grep 'inference compute'"

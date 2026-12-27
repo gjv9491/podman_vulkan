@@ -3,8 +3,10 @@
 # Usage:
 #   ./hermes.sh            # interactive TUI
 #   ./hermes.sh --help     # hermes help
+#   ./hermes.sh --reconfigure   # back up and regenerate config, then start
 #
-# Config is generated on first run and persisted in ~/.hermes/.
+# Config is generated on first run and persisted in ~/.hermes/. HERMES_MODEL,
+# NVIDIA_API_KEY and colibri only reach the config when it is generated.
 set -euo pipefail
 
 OLLAMA_CONTAINER="ollama-sandbox"
@@ -13,6 +15,8 @@ NETWORK_NAME="ollama-net"
 OLLAMA_PORT="11434"
 GIT_DIR="$HOME/Documents/git_code"
 HERMES_DATA_DIR="$HOME/.hermes"
+HERMES_MODEL_OVERRIDE="${HERMES_MODEL:-}"
+HERMES_MODEL="${HERMES_MODEL:-hermes3}"
 
 if ! podman ps --format '{{.Names}}' 2>/dev/null | grep -qx "$OLLAMA_CONTAINER"; then
   echo "Container '$OLLAMA_CONTAINER' is not running. Run ./setup.sh first." >&2
@@ -23,47 +27,66 @@ mkdir -p "$HERMES_DATA_DIR"
 
 CONTAINER_URL="http://${OLLAMA_CONTAINER}:${OLLAMA_PORT}/v1"
 
+if [[ "${1:-}" == "--reconfigure" ]]; then
+  shift
+  if [[ -f "$HERMES_DATA_DIR/config.yaml" ]]; then
+    BACKUP="$HERMES_DATA_DIR/config.yaml.$(date +%Y%m%d%H%M%S)"
+    mv "$HERMES_DATA_DIR/config.yaml" "$BACKUP"
+    echo "[INFO]  Old config saved → $BACKUP"
+  fi
+elif [[ -n "$HERMES_MODEL_OVERRIDE" && -f "$HERMES_DATA_DIR/config.yaml" ]]; then
+  echo "[WARN]  HERMES_MODEL is ignored: config.yaml already exists. Use ./hermes.sh --reconfigure to apply it." >&2
+fi
+
 if [[ ! -f "$HERMES_DATA_DIR/config.yaml" ]]; then
   echo "[INFO]  Writing Hermes config → $HERMES_DATA_DIR/config.yaml"
   cat > "$HERMES_DATA_DIR/config.yaml" <<YAML
 provider: custom
 base_url: "${CONTAINER_URL}"
-model: hermes3
+model: ${HERMES_MODEL}
 api_key: "ollama"
 YAML
   # Build providers block — always includes ollama, conditionally colibri + nvidia
   HAS_COLIBRI=false
-  if podman inspect "$OLLAMA_CONTAINER" --format '{{json .HostConfig.PortBindings}}' 2>/dev/null | grep -q '"8080/tcp"'; then
+  if podman inspect "$OLLAMA_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep -q '^COLIBRI_MODEL=.'; then
     HAS_COLIBRI=true
     COLIBRI_URL="http://${OLLAMA_CONTAINER}:8080/v1"
   fi
-  if $HAS_COLIBRI || [[ -n "${NVIDIA_API_KEY:-}" ]]; then
-    cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
+
+  # Hermes only lists a provider's live models if it has an api_key; Ollama ignores the value.
+  cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
 providers:
   ollama-launch:
     api: ${CONTAINER_URL}
-    default_model: hermes3
+    api_key: "ollama"
+    default_model: ${HERMES_MODEL}
     name: Ollama
 YAML
-    if $HAS_COLIBRI; then
-      cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
+  if $HAS_COLIBRI; then
+    cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
   colibri:
     api: ${COLIBRI_URL}
     default_model: qwen3.6-colibri
     name: Colibri
 YAML
-      echo "[INFO]  Added colibri provider (${COLIBRI_URL})"
-    fi
-    if [[ -n "${NVIDIA_API_KEY:-}" ]]; then
-      cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
+    echo "[INFO]  Added colibri provider (${COLIBRI_URL})"
+  fi
+  if [[ -n "${NVIDIA_API_KEY:-}" ]]; then
+    cat >> "$HERMES_DATA_DIR/config.yaml" <<YAML
   nvidia:
     api: https://integrate.api.nvidia.com/v1
     api_key: ${NVIDIA_API_KEY}
     default_model: deepseek-ai/deepseek-v4.1-flash
     name: NVIDIA NIM
+    models:
+      - deepseek-ai/deepseek-v4.1-flash
+      - deepseek-ai/deepseek-r1
+      - meta/llama-4-maverick-17b-128e-instruct
+      - meta/llama-4-scout-17b-16e-instruct
+      - qwen/qwen3-235b-a22b
+      - nvidia/llama-3.1-nemotron-ultra-253b-v1
 YAML
-      echo "[INFO]  Added nvidia provider (deepseek-v4.1-flash)"
-    fi
+    echo "[INFO]  Added nvidia provider with free-tier models"
   fi
 elif ! grep -q "$CONTAINER_URL" "$HERMES_DATA_DIR/config.yaml"; then
   echo "[INFO]  Patching config URLs for container network..."

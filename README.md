@@ -53,6 +53,7 @@ Container process → Vulkan API → Mesa Venus driver → virtio-gpu → Molten
 | `qdrant` | `qdrant/qdrant:latest` | Vector similarity search database for agent memory | Always-on, `--restart unless-stopped` | 6333→6333, 6334→6334 |
 | `hermes-agent` | `hermes-agent:latest` | Hermes 3 agent TUI (connects to ollama + qdrant) | Ephemeral, `--rm` per session | none |
 | `open-webui` | `ghcr.io/open-webui/open-webui:main` | Browser-based chat UI for Ollama | Optional, always-on | 3000→8080 |
+| `kokoro` | `ghcr.io/remsky/kokoro-fastapi-cpu:latest` | Text-to-speech API (CPU only) | Optional, always-on | 8880→8880 (localhost only) |
 
 ### Persistent storage
 
@@ -111,6 +112,7 @@ Qdrant provides persistent vector storage for hermes-agent. Embeddings and metad
 | `--hermes-agent` | Builds hermes-agent image, implies `--hermes` and `--qdrant` |
 | `--colibri` | Verifies colibri GPU detection, prints usage instructions |
 | `--qdrant` | Starts Qdrant vector database container |
+| `--kokoro` | Starts Kokoro text-to-speech (CPU, OpenAI-compatible API) |
 | `--all` | Enables all of the above |
 
 ### What setup.sh does (step by step)
@@ -136,13 +138,17 @@ Qdrant provides persistent vector storage for hermes-agent. Embeddings and metad
 | Qdrant Dashboard | http://localhost:6333/dashboard | — |
 | Open WebUI | http://localhost:3000 | — |
 | colibri API | http://localhost:8080 | http://ollama-sandbox:8080 |
+| Kokoro TTS | http://localhost:8880/v1 (this Mac only) | http://kokoro:8880/v1 |
 
 ## Using hermes-agent
 
 ```bash
 ./hermes.sh            # interactive TUI
 ./hermes.sh --help     # hermes help
+./hermes.sh --reconfigure   # back up and regenerate ~/.hermes/config.yaml, then start
 ```
+
+Hermes reads the Ollama model list live, so newly pulled models show up on their own. `HERMES_MODEL`, `NVIDIA_API_KEY` and the colibri provider only reach the config when it is generated, so use `--reconfigure` after changing them.
 
 `hermes.sh` does the following:
 1. Checks that `ollama-sandbox` is running (required)
@@ -171,6 +177,17 @@ colibri is always compiled into the ollama-sandbox image with Vulkan GPU support
 
 Models are stored in `~/.colibri` on the host (mounted at `/root/.colibri` in the container).
 
+## Text-to-speech (Kokoro)
+
+```bash
+./setup.sh --kokoro
+curl http://localhost:8880/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"mp3"}' -o hello.mp3
+afplay hello.mp3
+```
+
+For Open WebUI, go to Admin Settings → Audio → Text-to-Speech, choose OpenAI and use URL `http://kokoro:8880/v1`, any API key, model `kokoro`, voice `af_heart`.
+
 ## Using Claude Code with Ollama models
 
 `claude_qwen.sh` launches Claude Code pointed at the local Ollama API with the Qwen 3.6 model:
@@ -186,7 +203,8 @@ This sets `ANTHROPIC_BASE_URL=http://localhost:11435` so Claude Code uses the lo
 `Modelfile_simple` contains a custom Ollama Modelfile for Qwen 3.6 with a tuned system prompt (direct, no-fluff, sequential decomposition). To create it:
 
 ```bash
-podman exec -it ollama-sandbox ollama create qwen-custom -f /root/git_code/podman_vulkan/Modelfile_simple
+podman cp Modelfile_simple ollama-sandbox:/tmp/Modelfile_simple
+podman exec -it ollama-sandbox ollama create qwen-custom -f /tmp/Modelfile_simple
 ```
 
 ## GPU verification
@@ -316,7 +334,10 @@ podman machine ssh podman-machine-default "echo 'nameserver 1.1.1.1' | sudo tee 
 ```
 
 **Container config drift:**
-`setup.sh` detects when a running container's configuration (image version, ports, env vars, mounts) differs from the desired config and automatically recreates it.
+`setup.sh` detects when a running container's configuration (image version, ports, env vars, mounts) differs from the desired config and automatically recreates it. A larger context length and the colibri model set by earlier `--hermes-agent` / `--colibri` runs are kept when you omit those flags; to reset them, run `podman rm -f ollama-sandbox` before `./setup.sh`.
+
+**Podman machine config drift:**
+`setup.sh` stops the machine and resizes it in place. If that isn't possible (wrong provider, or a smaller disk), it asks before deleting and recreating it, because that removes every container, image and volume in the machine.
 
 **Qdrant data location:**
 All vector data is at `~/.qdrant/storage/` on the host. Deleting this directory destroys all collections. The container itself is stateless.
