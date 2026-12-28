@@ -41,10 +41,10 @@ fi
 if [[ ! -f "$HERMES_DATA_DIR/config.yaml" ]]; then
   echo "[INFO]  Writing Hermes config → $HERMES_DATA_DIR/config.yaml"
   cat > "$HERMES_DATA_DIR/config.yaml" <<YAML
-api_key: "ollama"
 model:
   default: ${HERMES_MODEL}
   provider: custom
+  api_key: "ollama"
   base_url: "${CONTAINER_URL}"
   context_length: 131072
   ollama_num_ctx: 65536

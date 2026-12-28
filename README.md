@@ -51,7 +51,7 @@ Container process → Vulkan API → Mesa Venus driver → virtio-gpu → Molten
 |-----------|-------|------|-----------|------------|
 | `ollama-sandbox` | `ollama-vulkan-krunkit:v0.40.3` | LLM inference (Ollama + colibri) with Vulkan GPU | Always-on, `--restart unless-stopped` | 11435→11434, 8080→8080 |
 | `qdrant` | `qdrant/qdrant:latest` | Vector similarity search database for agent memory | Always-on, `--restart unless-stopped` | 6333→6333, 6334→6334 |
-| `hermes-agent` | `hermes-agent:latest` | Hermes 3 agent TUI (connects to ollama + qdrant) | Ephemeral, `--rm` per session | none |
+| `hermes-agent` | `hermes-agent:latest` | Hermes agent TUI (connects to ollama + qdrant) | Ephemeral, `--rm` per session | none |
 | `open-webui` | `ghcr.io/open-webui/open-webui:main` | Browser-based chat UI for Ollama | Optional, always-on | 3000→8080 |
 | `kokoro` | `ghcr.io/remsky/kokoro-fastapi-cpu:latest` | Text-to-speech API (CPU only) | Optional, always-on | 8880→8880 (localhost only) |
 
@@ -225,7 +225,7 @@ podman machine stop && podman machine rm -f podman-machine-default
 5. **ollama-sandbox** — starts the container with `--device /dev/dri`, bind mounts, and environment config. Checks existing container config and only recreates if it differs
 6. **Open WebUI** (`--webui`) — pulls and starts `open-webui` connected to ollama-sandbox
 7. **qwen3 model** (`--hermes`) — runs `ollama pull qwen3` inside the container
-8. **hermes-agent image** (`--hermes-agent`) — builds from `Dockerfile.hermes` (Python 3.12-slim + hermes-agent + qdrant-client + ddgs)
+8. **hermes-agent image** (`--hermes-agent`) — builds from `Dockerfile.hermes` (Python 3.11-slim + hermes-agent + qdrant-client + ddgs)
 9. **Qdrant** (`--qdrant`) — pulls and starts `qdrant/qdrant:latest` with persistent storage
 10. **colibri** (`--colibri`) — verifies Vulkan GPU detection, prints model download/usage instructions
 11. **Kokoro TTS** (`--kokoro`) — pulls and starts `kokoro-fastapi-cpu` container for text-to-speech (CPU, localhost-only port 8880)
@@ -340,13 +340,13 @@ From inside a hermes-agent session, Kokoro is reachable at `http://kokoro:8880/v
 
 ## Using Claude Code with Ollama models
 
-`claude_qwen.sh` launches Claude Code pointed at the local Ollama API with the Qwen 3.6 model:
+`claude_qwen.sh` launches Claude Code pointed at the local Ollama API with the `qwen3.6-omni` model:
 
 ```bash
 ./claude_qwen.sh
 ```
 
-This sets `ANTHROPIC_BASE_URL=http://localhost:11435` so Claude Code uses the local Ollama instance instead of the Anthropic API.
+This sets `ANTHROPIC_BASE_URL=http://localhost:11435` and an `Authorization` header so Claude Code uses the local Ollama instance instead of the Anthropic API.
 
 ## Custom model configuration
 
@@ -422,7 +422,7 @@ colibri's expert offloading adds disk I/O latency per token but enables models t
 |------|---------|
 | `setup.sh` | Main orchestrator — builds images, creates/manages all containers |
 | `Dockerfile` | Multi-stage build for ollama-vulkan-krunkit image (Ollama + colibri + Vulkan) |
-| `Dockerfile.hermes` | Lightweight image for hermes-agent (Python 3.12 + hermes-agent + qdrant-client + ddgs) |
+| `Dockerfile.hermes` | Lightweight image for hermes-agent (Python 3.11 + hermes-agent + qdrant-client + ddgs) |
 | `entrypoint.sh` | Container entrypoint — starts ollama serve and optionally colibri serve |
 | `hermes.sh` | Convenience wrapper to launch hermes-agent container |
 | `colibri.sh` | Convenience wrapper to run colibri commands in ollama-sandbox |

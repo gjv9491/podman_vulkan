@@ -36,7 +36,7 @@ CMAKE_VERSION="3.31.2"
 CUSTOM_IMAGE_NAME="ollama-vulkan-krunkit"
 CUSTOM_IMAGE="${CUSTOM_IMAGE_NAME}:${OLLAMA_VERSION}"
 
-HERMES_AGENT_VERSION="v1.0.8"
+HERMES_AGENT_VERSION="0.19.0"
 HERMES_IMAGE_NAME="hermes-agent"
 HERMES_IMAGE="${HERMES_IMAGE_NAME}:latest"
 
@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       echo ""
       echo "Options:"
       echo "  --webui              Also start Open WebUI"
-      echo "  --hermes             Pull Hermes 3 model into Ollama"
+      echo "  --hermes             Pull qwen3 model into Ollama"
       echo "  --hermes-agent       Build hermes-agent container image (implies --hermes, --qdrant)"
       echo "  --colibri            Also start colibri (large MoE models via expert offloading)"
       echo "  --colibri-model PATH Container path to colibri model dir (auto-detected if omitted)"
